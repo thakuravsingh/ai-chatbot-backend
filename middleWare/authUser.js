@@ -1,5 +1,5 @@
-import User from "../model/userSchema.js";
 import jwt from "jsonwebtoken"
+import { redisClient } from "../config/redis.js";
 
 const auth = async(req,res,next)=>{
     try{
@@ -9,12 +9,20 @@ const auth = async(req,res,next)=>{
                 "message" : "Invalid token"
             })
         }
+
         const payload = jwt.verify(token,process.env.JWT_SECRET);
-        const user = await User.findById(payload.id);
-        if(!user){
-            return res.status(404).json({"message" : "User is not found"});
+        const blockedToken = await redisClient.get(
+            `blocklist:${token}`
+        );
+
+        if (blockedToken) {
+            return res.status(401).json({
+                message: "Please login again"
+            });
         }
-        req.user = user;
+        req.userId = payload.id;
+        req.token = token;
+        req.tokenPayload = payload;
         next();
     }
     catch(err){

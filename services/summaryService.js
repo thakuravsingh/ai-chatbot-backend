@@ -1,75 +1,82 @@
 import Chat from "../model/chatSchema.js";
 import Message from "../model/msgSchema.js";
 import User from "../model/userSchema.js";
+import { redisClient } from "../config/redis.js";
 import { generateAIResponse } from "./openRouterService.js";
 
 const SUMMARY_CHUNK_SIZE = 20;
 
 export const updateSummaryIfNeeded = async (chatId) => {
-  const chat = await Chat.findById(chatId);
+  try {
+    const chat = await Chat.findById(chatId);
+    if (!chat) return;
 
-  if (!chat) return;
+    const unsummarizedCount =
+      chat.messageCount - chat.summarizedTillMessageNumber;
 
-  const unsummarizedCount =
-    chat.messageCount - chat.summarizedTillMessageNumber;
+    if (unsummarizedCount < SUMMARY_CHUNK_SIZE) {
+      return;
+    }
 
-  if (unsummarizedCount < SUMMARY_CHUNK_SIZE) {
-    return;
-  }
+    const messagesToSummarize = await Message.find({
+      chatId: chat._id,
+    })
+      .sort({ createdAt: 1 })
+      .skip(chat.summarizedTillMessageNumber)
+      .limit(SUMMARY_CHUNK_SIZE);
 
-  const messagesToSummarize = await Message.find({
-    chatId: chat._id,
-  })
-    .sort({ createdAt: 1 })
-    .skip(chat.summarizedTillMessageNumber)
-    .limit(SUMMARY_CHUNK_SIZE);
+    if (messagesToSummarize.length === 0) return;
 
-  if (messagesToSummarize.length === 0) return;
+    const summaryMessages = [
+      {
+        role: "system",
+        content:
+          "Summarize the conversation. Keep important context, user goals, decisions, and unresolved doubts. Do not add extra information.",
+      },
+      {
+        role: "user",
+        content: `Previous summary: ${chat.summary || "No previous summary yet."}`,
+      },
+      ...messagesToSummarize.map((msg) => ({
+        role: msg.role,
+        content: msg.content,
+      })),
+      {
+        role: "user",
+        content: "Summarize the above conversation.",
+      },
+    ];
 
- 
- const summaryMessages = [
-  {
-    role: "system",
-    content: "Summarize the conversation. Keep important context, user goals, decisions, and unresolved doubts. Do not add extra information."
-  },
+    const { aiReply, usage } = await generateAIResponse({
+      model: chat.model,
+      messages: summaryMessages,
+    });
 
-  {
-    role: "user",
-    content: `Previous summary: ${chat.summary || "No previous summary yet."}`
-  },
+    chat.summary = aiReply;
+    chat.summaryUpdatedAt = new Date();
+    chat.summarizedTillMessageNumber += messagesToSummarize.length;
 
-  ...messagesToSummarize.map((msg) => ({
-    role: msg.role,
-    content: msg.content
-  })),
+    chat.usage.promptTokens += usage.promptTokens;
+    chat.usage.completionTokens += usage.completionTokens;
+    chat.usage.totalTokens += usage.totalTokens;
 
-  {
-    role: "user",
-    content: "Summarize the above conversation."
-  }
-];
- 
+    await chat.save();
 
-  const { aiReply, usage } = await generateAIResponse({
-    model: chat.model,
-    messages: summaryMessages,
-  });
+    const user = await User.findById(chat.userId);
+    if (user) {
+      user.usage.totalTokenUsed += usage.totalTokens;
+      await user.save();
+    }
 
-  chat.summary = aiReply;
-  chat.summaryUpdatedAt = new Date();
-  chat.summarizedTillMessageNumber += messagesToSummarize.length;
-
-  chat.usage.promptTokens += usage.promptTokens;
-  chat.usage.completionTokens += usage.completionTokens;
-  chat.usage.totalTokens += usage.totalTokens;
-
-  await chat.save();
-
-  const user = await User.findById(chat.userId);
-
-  if (user) {
-    user.usage.tokenUsed += usage.totalTokens;
-    user.usage.totalTokenUsed += usage.totalTokens;
-    await user.save();
+    const tokenKey = `token-usage:${chat.userId}`;
+    const tokenUsed = await redisClient.incrBy(tokenKey, usage.totalTokens);
+    if (tokenUsed === usage.totalTokens) {
+      await redisClient.expire(
+        tokenKey,
+        Number(process.env.TOKEN_WINDOW_SECONDS) || 18000
+      );
+    }
+  } catch (err) {
+    console.error("Failed to update chat summary:", err.message);
   }
 };

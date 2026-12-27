@@ -4,6 +4,7 @@ import User from "../model/userSchema.js";
 import {validateUser, loginSchema} from "../validators/userValidate.js";
 import Chat from "../model/chatSchema.js";
 import Message from "../model/msgSchema.js";
+import {redisClient} from "../config/redis.js";
 
 const createToken = (email,id)=>{
     if(!process.env.JWT_SECRET){
@@ -98,22 +99,38 @@ export const login = async(req,res)=>{
     }
 }
 
-export const logout = async(req,res)=>{
+
+export const logout = async (req,res)=>{
     try{
+        if(req.token){
+            const token = req.token;
+            const payload = req.tokenPayload;
+            const currentTime = Math.floor(Date.now() / 1000);
+            const remainingTime = payload.exp - currentTime;
+            if(remainingTime > 0){
+                await redisClient.set(
+                    `blocklist:${token}`,
+                    "blocked",
+                    {
+                        EX: remainingTime
+                    }
+                );
+            }
+        }
         res.clearCookie("token",{
-            httpOnly : true,
-            secure : false
+            httpOnly: true,
+            secure: false,
         })
-        res.status(200).json({message : "User logged out successfully"});
+        res.status(200).json({
+            message: "User Logged Out Successfully"
+        })
     }
-    catch(err){
-        console.log(err);
-        res.status(500).json({
-            message : "Internal Server error"
-        })
+    catch(error){
+        return res.status(500).json({
+            message: "Internal Server Error"
+        });
     }
 }
-
 export const profile = async(req,res)=>{
     try{
         const user = req.user;

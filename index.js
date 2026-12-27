@@ -1,6 +1,7 @@
 import dotenv from "dotenv/config";
 import express from "express";
-import connectDb from "./config/DB.js";
+import connectDb from "./config/dB.js";
+import { connectRedis } from "./config/redis.js";
 import cookieParser from "cookie-parser";
 import userRouter from "./routes/userRouter.js"
 import chatRouter from "./routes/chatRouter.js"
@@ -23,6 +24,7 @@ app.use("/msg",msgRouter);
 const startServer = async()=>{
     try{
         await connectDb();
+        await connectRedis();
         app.listen(process.env.PORT,()=>{
             console.log(`Server is running at port ${process.env.PORT}`);
         })
